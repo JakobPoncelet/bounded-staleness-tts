@@ -79,6 +79,11 @@ sf.write("out.wav", audio, engine.sampling_rate)
 
 ## Notes
 
+* This code changes how OmniVoice is run, not the model itself: the streaming
+  modes aim to match the quality of offline OmniVoice generation, so they also
+  inherit its limitations. Occasional errors of the base model, such as
+  skipped or mispronounced words or a less faithful voice match, can occur in
+  every mode, including `offline`.
 * The voice prompt transcript must cover the whole prompt audio.
 * Samples on the page use public test data: LibriTTS (CC BY 4.0) and FLEURS
   (CC BY 4.0) voice prompts and reference recordings. All generated audio is
