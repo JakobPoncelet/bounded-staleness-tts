@@ -21,12 +21,13 @@ import bisect
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
 
 from .chunking import allocate_spans, chunk_text, is_cjk_text
+from .emission import DEFAULT_HOLD, stream_pieces
 from .model import Engine, audio_logits, cfg_log_probs, commit_indices, join_text, stock_schedule
 
 
@@ -41,6 +42,39 @@ def synthesize_long(engine: Engine, voice_codes: torch.Tensor, voice_text: str,
     ``num_frames`` (25 per second) defaults to OmniVoice's duration estimate.
     Returns ``(waveform, info)``.
     """
+    t0 = time.perf_counter()
+    info: dict = {}
+    committed = None
+    for _, committed in _windows(engine, voice_codes, voice_text, text, num_frames,
+                                 tail_k, num_step, words_per_chunk, scaffold_chunks,
+                                 n_top_heads, seed, progress, info):
+        pass
+    audio = _safe_decode(engine, committed.to("cpu"), info.pop("_spans"))
+    info["wall_s"] = round(time.perf_counter() - t0, 3)
+    return audio, info
+
+
+def stream_long(engine: Engine, voice_codes: torch.Tensor, voice_text: str, text: str, *,
+                num_frames: Optional[int] = None, tail_k: int = 1, num_step: int = 16,
+                words_per_chunk: int = 4, scaffold_chunks: int = 2, n_top_heads: int = 8,
+                seed: int = 1234, hold: int = DEFAULT_HOLD) -> Iterator[np.ndarray]:
+    """Like :func:`synthesize_long` (same tokens), but yields audio pieces as
+    each window commits (delayed-boundary emission, see ``bstts.emission``)."""
+    info: dict = {}
+    commits = _windows(engine, voice_codes, voice_text, text, num_frames, tail_k, num_step,
+                       words_per_chunk, scaffold_chunks, n_top_heads, seed, False, info)
+    first = next(commits)                      # sets info["_spans"]
+    yield from stream_pieces(engine, _chain(first, commits), info["_spans"], hold)
+
+
+def _chain(first, rest):
+    yield first
+    yield from rest
+
+
+def _windows(engine, voice_codes, voice_text, text, num_frames, tail_k, num_step,
+             words_per_chunk, scaffold_chunks, n_top_heads, seed, progress, info):
+    """Generator over windows; yields ``(chunk_index, committed_codes)``."""
     if not text.split():
         raise ValueError("empty text")
     if is_cjk_text(text):
@@ -107,8 +141,8 @@ def synthesize_long(engine: Engine, voice_codes: torch.Tensor, voice_text: str,
             return False
 
     committed = torch.empty(C, 0, dtype=torch.long, device=dev)
-    passes = 0
-    t_start = time.perf_counter()
+    info.update(num_frames=T, n_chunks=n_chunks, tail_k=int(tail_k), num_step=int(num_step),
+                forward_passes=0, _spans=spans)
 
     for wi in range(n_chunks):
         c0, c1 = wi, wi + 1
@@ -184,7 +218,7 @@ def synthesize_long(engine: Engine, voice_codes: torch.Tensor, voice_text: str,
             model.llm(inputs_embeds=emb, attention_mask=refresh_attn,
                       past_key_values=combined, position_ids=refresh_pos,
                       use_cache=True, return_dict=True)
-        passes += 1
+        info["forward_passes"] += 1
         if wi == 0:
             voice_block = _block(combined, a0, a0 + P_v, a0, None)
         elif P_bank < P and frontier > tail_start:
@@ -211,7 +245,7 @@ def synthesize_long(engine: Engine, voice_codes: torch.Tensor, voice_text: str,
                                 past_key_values=combined, position_ids=mini_pos,
                                 use_cache=True, return_dict=True)
                 logits = audio_logits(model, out.last_hidden_state).to(torch.float32)
-            passes += 1
+            info["forward_passes"] += 1
             lp = cfg_log_probs(logits[0:1], logits[1:2], engine.guidance, mask_id)[0]
             pred, idx = commit_indices(lp, masked, min(int(k), rem))
             span_tok = tokens[:, :emit].contiguous()
@@ -233,7 +267,7 @@ def synthesize_long(engine: Engine, voice_codes: torch.Tensor, voice_text: str,
                       use_cache=True, return_dict=True)
         tail_blocks.append(_block(combined, P_bank + q_r, P_bank + q_r + emit, a0 + P, s_a))
         combined.crop(P_bank + q_r)
-        passes += 1
+        info["forward_passes"] += 1
 
         # -- word alignment of the active chunk (selects future tails) -------
         if wi + 1 < n_chunks:
@@ -241,7 +275,7 @@ def synthesize_long(engine: Engine, voice_codes: torch.Tensor, voice_text: str,
                                 canvas_off=canvas_off, T_win=T_win, emit=emit,
                                 prompt_text=prompt_text, target_text=target_text,
                                 n_active_words=cw[c1] - cw[c0], n_top_heads=n_top_heads)
-            passes += 1
+            info["forward_passes"] += 1
             for j, sl in enumerate(sup):
                 if sl is not None:
                     supp[cw[c0] + j] = (s_a + sl[0], s_a + sl[1])
@@ -250,12 +284,9 @@ def synthesize_long(engine: Engine, voice_codes: torch.Tensor, voice_text: str,
         del combined
         if progress:
             print(f"  window {wi + 1}/{n_chunks}", flush=True)
+        yield wi, committed
 
     assert int(committed.shape[1]) == T
-    audio = _safe_decode(engine, committed.to("cpu"), spans)
-    info = dict(num_frames=T, n_chunks=n_chunks, tail_k=int(tail_k), num_step=int(num_step),
-                forward_passes=passes, wall_s=round(time.perf_counter() - t_start, 3))
-    return audio, info
 
 
 # ---------------------------------------------------------------------------

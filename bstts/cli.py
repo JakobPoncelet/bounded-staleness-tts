@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 
 import soundfile as sf
 
@@ -33,6 +34,11 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--revision", default=None,
                    help="model revision (default: the one used for the samples)")
     p.add_argument("--device", default="cuda")
+    p.add_argument("--stream", action="store_true",
+                   help="decode chunks as they commit (delayed-boundary emission) and "
+                        "report the time to first audio")
+    p.add_argument("--warmup", action="store_true",
+                   help="run one tiny synthesis first so timings reflect a warm GPU")
 
 
 def _at_least_2(v: str) -> int:
@@ -64,26 +70,42 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
 
     engine = load_engine(a.checkpoint, a.revision, device=a.device, lang=a.lang)
+    if a.warmup:
+        from .warmup import warmup
+
+        warmup(engine, long_form=(a.cmd == "long"))
     ref_codes = engine.encode_file(a.ref_audio)
     frames = engine.seconds_to_frames(a.duration) if a.duration is not None else None
     if a.cmd == "short":
-        from .shortform import synthesize
+        from .shortform import stream, synthesize
 
-        audio, info = synthesize(engine, ref_codes, a.ref_text, a.text, mode=a.mode,
-                                 num_frames=frames, num_step=a.num_step,
-                                 words_per_chunk=a.words_per_chunk, seed=a.seed,
-                                 capture_text=a.capture_text,
-                                 capture_frames=a.capture_frames)
+        kw = dict(mode=a.mode, num_frames=frames, num_step=a.num_step,
+                  words_per_chunk=a.words_per_chunk, seed=a.seed,
+                  capture_text=a.capture_text, capture_frames=a.capture_frames)
+        text, run, run_stream = a.text, synthesize, stream
     else:
-        from .longform import synthesize_long
+        from .longform import stream_long, synthesize_long
 
         text = a.text if a.text is not None else open(a.text_file, encoding="utf-8").read()
         text = " ".join(text.split())
-        audio, info = synthesize_long(engine, ref_codes, a.ref_text, text,
-                                      num_frames=frames, tail_k=a.tail_k,
-                                      num_step=a.num_step,
-                                      words_per_chunk=a.words_per_chunk,
-                                      seed=a.seed, progress=True)
+        kw = dict(num_frames=frames, tail_k=a.tail_k, num_step=a.num_step,
+                  words_per_chunk=a.words_per_chunk, seed=a.seed)
+        run, run_stream = synthesize_long, stream_long
+    if a.stream:
+        import numpy as np
+
+        t0, ttfa, pieces = time.perf_counter(), None, []
+        for piece in run_stream(engine, ref_codes, a.ref_text, text, **kw):
+            if ttfa is None:
+                ttfa = time.perf_counter() - t0
+            pieces.append(piece)       # a live application would play it here
+        audio = np.concatenate(pieces)
+        info = dict(time_to_first_audio_s=round(ttfa, 3), pieces=len(pieces),
+                    wall_s=round(time.perf_counter() - t0, 3))
+    else:
+        if a.cmd == "long":
+            kw["progress"] = True
+        audio, info = run(engine, ref_codes, a.ref_text, text, **kw)
     sf.write(a.out, audio, engine.sampling_rate)
     info.pop("chunks", None)
     info.pop("spans", None)

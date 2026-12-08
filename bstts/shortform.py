@@ -18,31 +18,72 @@ All modes use guidance 2.0, t_shift 0.1 and deterministic argmax commits.
 from __future__ import annotations
 
 import time
-from typing import List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Iterator, List, Optional, Tuple
 
 import numpy as np
 import torch
 
 from .capture_texts import capture_text_for
 from .chunking import allocate_spans, chunk_text
+from .emission import DEFAULT_HOLD, stream_pieces
 from .model import Engine, audio_logits, cfg_log_probs, commit_indices, stock_schedule
 
 MODES = ("offline", "stock", "refresh", "stack")
 
 
+@dataclass
+class VoiceBank:
+    """Prompt-row KV of one voice (see :func:`capture_voice_bank`)."""
+
+    cache: object
+    a0_capture: int
+
+
 def synthesize(engine: Engine, ref_codes: torch.Tensor, ref_text: str, text: str, *,
                mode: str = "stack", num_frames: Optional[int] = None,
                num_step: int = 16, words_per_chunk: int = 4, seed: int = 1234,
-               capture_text: Optional[str] = None, capture_frames: int = 250
-               ) -> Tuple[np.ndarray, dict]:
+               capture_text: Optional[str] = None, capture_frames: int = 250,
+               voice_bank: Optional[VoiceBank] = None) -> Tuple[np.ndarray, dict]:
     """Synthesise ``text`` in the voice of ``ref_codes`` / ``ref_text``.
 
     ``num_frames`` (codec frames, 25 per second) defaults to OmniVoice's own
-    duration estimate. ``capture_text`` / ``capture_frames`` only affect
-    ``stack``: the sentence and canvas length used when capturing the voice
-    bank (default: a fixed sentence in ``engine.lang``).
+    duration estimate. Only for ``stack``: ``voice_bank`` reuses a bank from
+    :func:`capture_voice_bank` (same voice); otherwise one is captured here
+    from ``capture_text`` (default: a fixed sentence in ``engine.lang``) and an
+    all-mask canvas of ``capture_frames`` frames.
     Returns ``(waveform, info)``; ``info`` has the chunking and pass counts.
     """
+    t0 = time.perf_counter()
+    commits, spans, info = _start(engine, ref_codes, ref_text, text, mode, num_frames,
+                                  num_step, words_per_chunk, seed, capture_text,
+                                  capture_frames, voice_bank)
+    tokens = None
+    for _, tokens in commits:
+        pass
+    audio = engine.decode_audio(tokens.to("cpu")).numpy().astype(np.float32)
+    info["wall_s"] = round(time.perf_counter() - t0, 3)
+    return audio, info
+
+
+def stream(engine: Engine, ref_codes: torch.Tensor, ref_text: str, text: str, *,
+           mode: str = "stack", num_frames: Optional[int] = None, num_step: int = 16,
+           words_per_chunk: int = 4, seed: int = 1234, capture_text: Optional[str] = None,
+           capture_frames: int = 250, voice_bank: Optional[VoiceBank] = None,
+           hold: int = DEFAULT_HOLD) -> Iterator[np.ndarray]:
+    """Like :func:`synthesize` (same tokens), but yields audio pieces while
+    generating: each chunk is decoded as soon as it commits, with
+    delayed-boundary emission (``hold`` frames, see ``bstts.emission``).
+    ``stock``, ``refresh`` and ``stack`` stream; ``offline`` yields once."""
+    commits, spans, _ = _start(engine, ref_codes, ref_text, text, mode, num_frames,
+                               num_step, words_per_chunk, seed, capture_text,
+                               capture_frames, voice_bank)
+    yield from stream_pieces(engine, commits, spans, hold)
+
+
+def _start(engine, ref_codes, ref_text, text, mode, num_frames, num_step,
+           words_per_chunk, seed, capture_text, capture_frames, voice_bank):
+    """Common setup; returns (commit generator, spans, info)."""
     if mode not in MODES:
         raise ValueError(f"mode {mode!r} (want one of {MODES})")
     if not text.split():
@@ -52,23 +93,21 @@ def synthesize(engine: Engine, ref_codes: torch.Tensor, ref_text: str, text: str
     chunks = chunk_text(text, words_per_chunk, whole=(mode == "offline"))
     spans = allocate_spans(chunks, int(num_frames))
     cond = engine.build_conditioning(ref_codes, ref_text, text, int(num_frames))
-
-    t0 = time.perf_counter()
+    info = dict(mode=mode, num_frames=int(num_frames), num_step=int(num_step),
+                chunks=chunks, spans=[list(s) for s in spans], forward_passes=0)
     torch.manual_seed(seed)
     if mode in ("offline", "stock"):
-        tokens, passes = _canvas(engine, cond, spans, num_step)
+        commits = _canvas(engine, cond, spans, num_step, info)
     elif mode == "refresh":
-        tokens, passes = _refresh(engine, cond, spans, num_step)
+        commits = _refresh(engine, cond, spans, num_step, info)
     else:
-        if capture_text is None:
-            capture_text = capture_text_for(engine.lang)
-        tokens, passes = _stack(engine, cond, spans, num_step, ref_codes, ref_text,
-                                capture_text, int(capture_frames))
-    audio = engine.decode_audio(tokens.to("cpu")).numpy().astype(np.float32)
-    info = dict(mode=mode, num_frames=int(num_frames), num_step=int(num_step),
-                chunks=chunks, spans=[list(s) for s in spans],
-                forward_passes=passes, wall_s=round(time.perf_counter() - t0, 3))
-    return audio, info
+        if voice_bank is None:
+            if capture_text is None:
+                capture_text = capture_text_for(engine.lang)
+            voice_bank = capture_voice_bank(engine, ref_codes, ref_text, capture_text,
+                                            int(capture_frames))
+        commits = _stack(engine, cond, spans, num_step, voice_bank, info)
+    return commits, spans, info
 
 
 def _commit(engine: Engine, tokens: torch.Tensor, logits: torch.Tensor,
@@ -93,12 +132,12 @@ def _sync_ids(ids, cond, tokens):
 # ---------------------------------------------------------------------------
 # offline / stock: full forward passes, commits restricted to the active span
 # ---------------------------------------------------------------------------
-def _canvas(engine: Engine, cond, spans, num_step: int):
+def _canvas(engine: Engine, cond, spans, num_step: int, info: dict):
     C, T, mask_id = engine.num_codebook, cond.T, engine.mask_id
     tokens = torch.full((C, T), mask_id, dtype=torch.long, device=engine.device)
     ids = cond.input_ids.clone()
-    tsl, passes = cond.target_slice, 0
-    for s, e in spans:
+    tsl = cond.target_slice
+    for ci, (s, e) in enumerate(spans):
         for k in stock_schedule(C * (e - s), num_step, engine.t_shift):
             masked = torch.zeros_like(tokens, dtype=torch.bool)
             masked[:, s:e] = tokens[:, s:e] == mask_id
@@ -108,22 +147,22 @@ def _canvas(engine: Engine, cond, spans, num_step: int):
             with torch.no_grad():
                 out = engine.model(input_ids=ids, audio_mask=cond.audio_mask,
                                    attention_mask=cond.attention_mask)
-            passes += 1
+            info["forward_passes"] += 1
             logits = out.logits.to(torch.float32)
             lp = cfg_log_probs(logits[0:1, :, tsl, :], logits[1:2, :, :T, :],
                                engine.guidance, mask_id)[0]
             pred, idx = commit_indices(lp, masked, min(int(k), rem))
             tokens.view(-1)[idx] = pred.view(-1)[idx]
             _sync_ids(ids, cond, tokens)
-    if bool((tokens == mask_id).any()):
-        raise RuntimeError("canvas not fully committed")
-    return tokens, passes
+        if bool((tokens[:, s:e] == mask_id).any()):
+            raise RuntimeError(f"span [{s},{e}) not fully committed")
+        yield ci, tokens
 
 
 # ---------------------------------------------------------------------------
 # refresh: one bank capture per chunk + span-only mini-passes
 # ---------------------------------------------------------------------------
-def _refresh(engine: Engine, cond, spans, num_step: int):
+def _refresh(engine: Engine, cond, spans, num_step: int, info: dict):
     model, C, T, mask_id, dev = (engine.model, engine.num_codebook, cond.T,
                                  engine.mask_id, engine.device)
     am, L = cond.attention_mask, cond.L
@@ -131,14 +170,13 @@ def _refresh(engine: Engine, cond, spans, num_step: int):
     tokens = torch.full((C, T), mask_id, dtype=torch.long, device=dev)
     ids = cond.input_ids.clone()
     _sync_ids(ids, cond, tokens)
-    passes = 0
-    for s, e in spans:
+    for ci, (s, e) in enumerate(spans):
         q = e - s
         with torch.no_grad():                       # bank: all rows, stock mask
             emb = model._prepare_embed_inputs(ids, cond.audio_mask)
             bank = model.llm(inputs_embeds=emb, attention_mask=am, use_cache=True,
                              return_dict=True).past_key_values
-        passes += 1
+        info["forward_passes"] += 1
         # active rows attend to the bank (minus its stale copy of the span)
         # and to themselves; positions are their true canvas positions.
         attn = torch.zeros(2, 1, q, L + q, dtype=torch.bool, device=am.device)
@@ -161,12 +199,12 @@ def _refresh(engine: Engine, cond, spans, num_step: int):
                                 use_cache=True, return_dict=True)
                 logits = audio_logits(model, out.last_hidden_state)
             bank.crop(L)                            # drop the appended rows
-            passes += 1
+            info["forward_passes"] += 1
             _commit(engine, tokens, logits, (s, e), k)
             _sync_ids(ids, cond, tokens)
         if bool((tokens[:, s:e] == mask_id).any()):
             raise RuntimeError(f"span [{s},{e}) not fully committed")
-    return tokens, passes
+        yield ci, tokens
 
 
 # ---------------------------------------------------------------------------
@@ -180,7 +218,7 @@ def capture_voice_bank(engine: Engine, ref_codes, ref_text: str,
                        pos_base: int = CAPTURE_POS_BASE):
     """Prompt-row KV of one forward over ``[ref_text + capture_text | prompt |
     all-mask canvas]``, with every position shifted by ``pos_base``. Reusable
-    for any number of requests with the same voice. Returns (bank, a0_capture)."""
+    for any number of ``stack`` requests with the same voice and language."""
     from transformers.cache_utils import DynamicCache
 
     model = engine.model
@@ -196,7 +234,7 @@ def capture_voice_bank(engine: Engine, ref_codes, ref_text: str,
     for i, layer in enumerate(out.past_key_values.layers):
         bank.update(layer.keys[:, :, a0:a0 + P].contiguous(),
                     layer.values[:, :, a0:a0 + P].contiguous(), i)
-    return bank, a0 + int(pos_base)
+    return VoiceBank(bank, a0 + int(pos_base))
 
 
 def _seeded_cache(bank):
@@ -209,14 +247,11 @@ def _seeded_cache(bank):
     return c
 
 
-def _stack(engine: Engine, cond, spans, num_step: int, ref_codes, ref_text: str,
-           capture_text: str, capture_frames: int):
+def _stack(engine: Engine, cond, spans, num_step: int, voice_bank: VoiceBank, info: dict):
     model, C, T, mask_id, dev = (engine.model, engine.num_codebook, cond.T,
                                  engine.mask_id, engine.device)
     L, P, a0 = cond.L, cond.ref_len, cond.audio_start
-    voice_bank, a0_capture = capture_voice_bank(engine, ref_codes, ref_text,
-                                                capture_text, capture_frames)
-    delta = a0_capture - a0                         # RoPE rebase of live rows
+    delta = voice_bank.a0_capture - a0              # RoPE rebase of live rows
     live_idx = torch.cat([torch.arange(0, a0), torch.arange(a0 + P, L)]).long().to(dev)
     q_r = int(live_idx.numel())
 
@@ -232,17 +267,16 @@ def _stack(engine: Engine, cond, spans, num_step: int, ref_codes, ref_text: str,
     tokens = torch.full((C, T), mask_id, dtype=torch.long, device=dev)
     ids = cond.input_ids.clone()
     _sync_ids(ids, cond, tokens)
-    passes = 0
-    for s, e in spans:
+    for ci, (s, e) in enumerate(spans):
         q = e - s
         ids_live = torch.stack([ids[0][:, live_idx], ids[1][:, :q_r]])
         with torch.no_grad():
-            combined = _seeded_cache(voice_bank)
+            combined = _seeded_cache(voice_bank.cache)
             emb = model._prepare_embed_inputs(ids_live, am_refresh)
             model.llm(inputs_embeds=emb, attention_mask=refresh_attn,
                       past_key_values=combined, position_ids=refresh_pos,
                       use_cache=True, return_dict=True)
-        passes += 1
+        info["forward_passes"] += 1
         attn = torch.zeros(2, 1, q, P + q_r + q, dtype=torch.bool)
         attn[0, 0, :, :P + q_r] = True
         attn[0, 0, :, P + a0 + s:P + a0 + e] = False   # stale copy of the span
@@ -264,9 +298,9 @@ def _stack(engine: Engine, cond, spans, num_step: int, ref_codes, ref_text: str,
                                 use_cache=True, return_dict=True)
                 logits = audio_logits(model, out.last_hidden_state)
             combined.crop(P + q_r)
-            passes += 1
+            info["forward_passes"] += 1
             _commit(engine, tokens, logits, (s, e), k)
             _sync_ids(ids, cond, tokens)
         if bool((tokens[:, s:e] == mask_id).any()):
             raise RuntimeError(f"span [{s},{e}) not fully committed")
-    return tokens, passes
+        yield ci, tokens

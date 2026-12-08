@@ -39,19 +39,13 @@ h2 { font-size: 18px; margin: 40px 0 4px; padding-top: 8px; border-top: 2px soli
 h3 { font-size: 15px; margin: 26px 0 6px; }
 .sub { color: var(--muted); margin: 0 0 10px; }
 [hidden] { display: none !important; }
-.toolbar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 14px 0;
-  padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
-.toolbar label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
 nav { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 8px 0 0; }
 nav a { color: var(--accent); text-decoration: none; }
 button { font: inherit; color: inherit; }
-.btn { background: var(--chip); border: 1px solid var(--line); border-radius: 6px;
-  padding: 4px 10px; cursor: pointer; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
 .legend span { background: var(--chip); border-radius: 6px; padding: 3px 8px; font-size: 12px; }
 .legend span.ours { background: var(--ours); outline: 1px solid var(--ours-line); }
 .legend b { font-weight: 600; }
-.badge { background: var(--ours); outline: 1px solid var(--ours-line); border-radius: 4px; padding: 0 5px; font-size: 11px; white-space: nowrap; }
 .wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 table { border-collapse: collapse; width: 100%; min-width: 760px; }
 th, td { border-bottom: 1px solid var(--line); padding: 8px; vertical-align: top; text-align: left; }
@@ -61,8 +55,7 @@ th small { display: block; font-weight: 400; color: var(--muted); }
 td.info { min-width: 280px; max-width: 380px; font-size: 12.5px; }
 td.info .tt { margin: 4px 0; }
 td.info .meta { color: var(--muted); font-size: 11px; font-family: var(--mono); }
-#exportBox { width: 100%; min-height: 120px; font: 12px var(--mono); background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
-.play:focus-visible, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.play:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 td.info details { margin-top: 4px; color: var(--muted); }
 td.aud { text-align: center; min-width: 78px; }
 .play { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--accent);
@@ -70,12 +63,6 @@ td.aud { text-align: center; min-width: 78px; }
   align-items: center; justify-content: center; }
 .play.on { background: var(--accent); color: var(--panel); }
 .play svg { width: 14px; height: 14px; }
-.m { font-size: 11px; color: var(--muted); margin-top: 3px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.m .e0 { color: var(--good); } .m .ehi { color: var(--bad); }
-body:not(.show-metrics) .m, body:not(.show-metrics) .pm { display: none; }
-body:not(.show-select) .sel { display: none; }
-td.sel { white-space: nowrap; }
-tr.drop td { opacity: .35; }
 .note { font-size: 12.5px; color: var(--muted); margin: 4px 0 8px; }
 #player { position: fixed; left: 0; right: 0; bottom: 0; background: var(--panel);
   border-top: 1px solid var(--line); padding-top: 8px;
@@ -85,42 +72,32 @@ tr.drop td { opacity: .35; }
 #nowplaying { font-size: 12px; color: var(--muted); max-width: 45%; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .na { color: var(--muted); font-size: 12px; }
+footer { margin-top: 40px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); max-width: 70ch; }
+footer b { color: var(--fg); font-weight: 600; }
 @media (max-width: 640px) { #nowplaying { display: none; } }
 </style>
 </head>
-<body class="show-metrics">
+<body>
 <main>
   <h1>Audio samples: training-free streaming of masked-diffusion TTS with bounded-staleness KV caching</h1>
-  <p class="sub">All samples are AI-generated (synthetic speech). Prompts and references are from public test sets
-  (LibriSpeech-PC, LibriTTS, FLEURS). In each row, every system uses the same voice prompt, target text and seed.</p>
-  <div class="toolbar">
-    <label><input type="checkbox" id="tgMetrics" checked> Show per-sample metrics</label>
-    <label><input type="checkbox" id="tgSelect"> Selection mode</label>
-    <button class="btn sel" id="btnExport">Copy selection</button>
-    <button class="btn sel" id="btnClear">Reset selection</button>
-    <span class="sel note" id="selCount"></span>
-  </div>
-  <textarea id="exportBox" class="sel" hidden readonly aria-label="Selection export"></textarea>
+  <p class="sub">OmniVoice is a zero-shot voice-cloning TTS model that generates a whole utterance in parallel by iterative unmasking (masked diffusion), so normally nothing can be played until the utterance is complete. This page compares that offline decoding with three streaming variants that generate the text in 4-word chunks, left to right, and start playing after the first chunk: a stock chunk-wise baseline and our two training-free methods, Refresh and Stack (bounded-staleness KV caching). No model is trained or fine-tuned; the same OmniVoice checkpoint is used throughout.</p>
+  <p class="sub">All samples use the paper's default settings: 16 unmasking steps (per chunk for the streaming systems), 4 words per chunk, guidance 2.0, seed 1234; within a row every system gets the same voice prompt, text and seed. On one RTX 3060 (12 GB) with the released code, first audio arrives after about 0.6-0.8 s with Refresh and Stack (about 0.6 s for Stack with a prepared voice bank) and 1.0-1.5 s with Stock, and a 6-10 s utterance is generated 1.4-2.6x faster than real time; offline decoding can play nothing until the whole utterance is generated. Our methods are highlighted.</p>
+  <p class="sub">All samples are AI-generated (synthetic speech). Voice prompts and references are from public test sets (LibriTTS, FLEURS). Examples were selected to give a diverse set of voices, texts and languages (one example per language for FLEURS); results on the full test sets are in Tables 1 and 3 of the paper.</p>
+  <p class="sub">Code: <a href="https://github.com/JakobPoncelet/bounded-staleness-tts">github.com/JakobPoncelet/bounded-staleness-tts</a></p>
   <nav id="nav"></nav>
   <div id="content"></div>
+  <footer><b>Audio sources and use.</b> Voice prompts and reference recordings come from LibriTTS (derived from LibriVox audiobooks) and FLEURS, both released under CC BY 4.0; the voices belong to their original speakers. All other audio on this page is synthetic speech generated from these prompts and is provided only to illustrate the research: please do not redistribute it or use it to imitate or identify the speakers.</footer>
 </main>
 <div id="player"><span id="nowplaying">Click a ▶ button to play</span><audio id="audio" controls preload="none"></audio></div>
 <script src="data.js"></script>
 <script>
 (function () {
   const D = window.DEMO;
-  const OURS = new Set(["refresh", "stack", "r1", "full", "lang", "bucket", "delay8", "K1", "P1R"]);
+  const OURS = new Set(["refresh", "stack", "K1"]);
   const ICON_PLAY = '<svg viewBox="0 0 16 16"><path fill="currentColor" d="M4 2.5v11l9-5.5z"/></svg>';
   const ICON_PAUSE = '<svg viewBox="0 0 16 16"><path fill="currentColor" d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z"/></svg>';
   const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-  const fmt = (x, d = 2) => x == null ? "–" : Number(x).toFixed(d);
-  let sel = {};
-  if (!D.final) try { sel = JSON.parse(localStorage.getItem("demoSel") || "{}"); } catch (e) {}
-  if (D.final) document.querySelector(".toolbar").hidden = true;   // published page: no selection tools
-  if (D.subtitle) document.querySelector("p.sub").textContent = D.subtitle;
-  if (D.codeUrl) document.querySelector("p.sub").insertAdjacentHTML("afterend",
-    `<p class="sub">Code: <a href="${esc(D.codeUrl)}">${esc(D.codeUrl.replace(/^https:\/\//, ""))}</a></p>`);
-  const saveSel = () => { try { localStorage.setItem("demoSel", JSON.stringify(sel)); } catch (e) {} countSel(); };
+  const fmt = x => x == null ? "–" : Number(x).toFixed(1);
 
   const audio = document.getElementById("audio");
   const np = document.getElementById("nowplaying");
@@ -130,38 +107,19 @@ tr.drop td { opacity: .35; }
     if (curBtn) { curBtn.classList.remove("on"); curBtn.innerHTML = ICON_PLAY; }
     curBtn = btn;
     np.textContent = btn.dataset.label;
-    resolveSrc(btn.dataset.src).then(src => { if (curBtn === btn) { audio.src = src; audio.play(); } },
-      () => { np.textContent = "Could not load " + btn.dataset.src; });
-  }
-  // Bundled build (private preview): clips are packed into JSON bundles of data URIs.
-  const bundles = {};
-  function resolveSrc(path) {
-    const b = D.bundleOf && D.bundleOf[path];
-    if (!b) return Promise.resolve(path);
-    if (!bundles[b]) bundles[b] = fetch(b).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
-    np.textContent += " (loading…)";
-    return bundles[b].then(j => j[path]);
+    audio.src = btn.dataset.src;
+    audio.play();
   }
   audio.addEventListener("play", () => { if (curBtn) { curBtn.classList.add("on"); curBtn.innerHTML = ICON_PAUSE; } });
   audio.addEventListener("pause", () => { if (curBtn) { curBtn.classList.remove("on"); curBtn.innerHTML = ICON_PLAY; } });
 
-  function errCls(e) { return e == null ? "" : e === 0 ? "e0" : e >= 10 ? "ehi" : ""; }
-  function cell(src, label, m, metric, ours) {
-    if (!src) return `<td class="aud${ours ? " ours" : ""}"><span class="na">n/a</span></td>`;
-    let mt = "";
-    if (m) {
-      const parts = [];
-      if (m.err != null) parts.push(`<span class="${errCls(m.err)}">${metric} ${fmt(m.err, 1)}</span>`);
-      if (m.seam != null) parts.push(`seam ${fmt(m.seam, 1)} dB`);
-      if (m.sim != null) parts.push(`SIM ${fmt(m.sim, 3).replace(/^0/, "")}`);
-      if (m.utmos != null && m.sim == null) parts.push(`UT ${fmt(m.utmos, 2)}`);
-      mt = `<div class="m" title="${esc(m.hyp ? "ASR: " + m.hyp : "")}">${parts.join("<br>")}</div>`;
-    }
-    return `<td class="aud${ours ? " ours" : ""}"><button class="play" data-src="${esc(src)}" data-label="${esc(label)}" aria-label="Play ${esc(label)}">${ICON_PLAY}</button>${mt}</td>`;
+  function cell(src, label, ours) {
+    const cls = `aud${ours ? " ours" : ""}`;
+    if (!src) return `<td class="${cls}"><span class="na">n/a</span></td>`;
+    return `<td class="${cls}"><button class="play" data-src="${esc(src)}" data-label="${esc(label)}" aria-label="Play ${esc(label)}">${ICON_PLAY}</button></td>`;
   }
 
   const nav = document.getElementById("nav");
-  const content = document.getElementById("content");
   let html = "";
   for (const s of D.sections) {
     const gs = D.groups.filter(g => g.section === s.id);
@@ -169,67 +127,28 @@ tr.drop td { opacity: .35; }
     nav.insertAdjacentHTML("beforeend", `<a href="#${s.id}">${esc(s.title)}</a>`);
     html += `<h2 id="${s.id}">${esc(s.title)} <small class="sub">(${esc(s.paper)})</small></h2><p class="sub">${esc(s.intro)}</p>`;
     for (const g of gs) {
-      html += `<h3 id="${g.id}">${esc(g.title)}</h3>`;
-      html += `<div class="legend">` + g.methods.map(m => {
-        const st = g.stats && g.stats[m.key];
-        const pm = st && st.err != null ? ` <span class="pm">· ${g.metric} ${fmt(st.err)}${st.sim != null ? " / SIM " + fmt(st.sim, 3).replace(/^0/, "") : ""}</span>` : "";
-        return `<span class="${OURS.has(m.key) ? "ours" : ""}" title="${esc(m.desc)}"><b>${esc(m.label)}</b>${m.desc ? ": " + esc(m.desc) : ""}${pm}</span>`;
-      }).join("") + `</div>`;
-      if (D.noMetrics) { if (g.rows_note) html += `<p class="note">${esc(g.rows_note)}.</p>`; } else
-      html += `<p class="note pm">${g.n_pool} episodes in pool; ${g.stats_note ? esc(g.stats_note) : "means over the full pool"}. ` +
-        `Rows ${g.items[0] && g.items[0].quantile != null ? "sampled at quantiles of per-episode mean error (good → bad)" : (g.rows_note ? esc(g.rows_note) : "listed")}. Hover a metric to see the ASR transcript.</p>`;
+      html += `<h3 id="${g.id}">${esc(g.title)}</h3><div class="legend">` + g.methods.map(m =>
+        `<span class="${OURS.has(m.key) ? "ours" : ""}"><b>${esc(m.label)}</b>${m.desc ? ": " + esc(m.desc) : ""}</span>`).join("") + `</div>`;
+      if (g.rows_note) html += `<p class="note">${esc(g.rows_note)}.</p>`;
       const hasGt = g.items.some(i => i.audio.gt);
-      html += `<div class="wrap"><table><thead><tr><th class="sel">Keep</th><th>Sample</th><th>Voice prompt</th>${hasGt ? "<th>Ground truth</th>" : ""}` +
+      html += `<div class="wrap"><table><thead><tr><th>Sample</th><th>Voice prompt</th>${hasGt ? "<th>Ground truth</th>" : ""}` +
         g.methods.map(m => `<th class="${OURS.has(m.key) ? "ours" : ""}">${esc(m.label)}</th>`).join("") + `</tr></thead><tbody>`;
       g.items.forEach((it, i) => {
-        const k = g.id + "|" + it.id;
-        const dropped = sel[k] === false;
-        const q = it.quantile != null ? ` · q=${it.quantile} (mean ${g.metric} ${fmt(it.sort_err, 1)})` : "";
-        html += `<tr data-k="${esc(k)}" class="${dropped ? "drop" : ""}"><td class="sel"><label><input type="checkbox" class="keep" ${dropped ? "" : "checked"}> keep</label></td>` +
-          `<td class="info"><div><b>#${i + 1}</b> · ${esc(it.dataset)} · ${esc(it.lang)}${it.badge ? ` <span class="badge">${esc(it.badge)}</span>` : ""}</div>` +
+        const n = `${g.title} #${i + 1}`;
+        html += `<tr><td class="info"><div><b>#${i + 1}</b> · ${esc(it.dataset)} · ${esc(it.lang)}</div>` +
           `<div class="tt">“${esc(it.target_text)}”</div>` +
-          `<div class="meta">${esc(it.id)}${it.speaker ? " · spk " + esc(it.speaker) : ""} · prompt ${fmt(it.prompt_secs, 1)} s · target ${fmt(it.target_secs, 1)} s<span class="pm">${q}</span></div>` +
+          `<div class="meta">${esc(it.id)}${it.speaker ? " · spk " + esc(it.speaker) : ""} · prompt ${fmt(it.prompt_secs)} s · target ${fmt(it.target_secs)} s</div>` +
           `<details><summary>prompt transcript</summary>${esc(it.prompt_text)}<div class="meta">prompt file: ${esc(it.prompt_src)}${it.gt_src ? " · reference: " + esc(it.gt_src) : ""}</div></details></td>` +
-          cell(it.audio.prompt, `${g.title} #${i + 1} · voice prompt`, null) +
-          (hasGt ? cell(it.audio.gt, `${g.title} #${i + 1} · ground truth`, null) : "") +
-          g.methods.map(m => cell(it.audio[m.key], `${g.title} #${i + 1} · ${m.label}`, it.metrics[m.key], g.metric, OURS.has(m.key))).join("") + `</tr>`;
+          cell(it.audio.prompt, `${n} · voice prompt`, false) +
+          (hasGt ? cell(it.audio.gt, `${n} · ground truth`, false) : "") +
+          g.methods.map(m => cell(it.audio[m.key], `${n} · ${m.label}`, OURS.has(m.key))).join("") + `</tr>`;
       });
       html += `</tbody></table></div>`;
-      if (g.id === "s3_history") html += `<p class="note">Table 3c (rolling playback: R-stock / R-refresh / R-stack) is a timing study without separate audio; the K = 1 column above is the R-stack configuration.</p>`;
     }
   }
+  const content = document.getElementById("content");
   content.innerHTML = html;
   content.addEventListener("click", e => { const b = e.target.closest(".play"); if (b) play(b); });
-  content.addEventListener("change", e => {
-    if (!e.target.classList.contains("keep")) return;
-    const tr = e.target.closest("tr");
-    if (e.target.checked) delete sel[tr.dataset.k]; else sel[tr.dataset.k] = false;
-    tr.classList.toggle("drop", !e.target.checked);
-    saveSel();
-  });
-  function countSel() {
-    const n = Object.keys(sel).length;
-    document.getElementById("selCount").textContent = `${n} row(s) marked drop`;
-  }
-  countSel();
-  const tg = (id, cls) => { const el = document.getElementById(id);
-    const f = () => document.body.classList.toggle(cls, el.checked); el.addEventListener("change", f); f(); };
-  tg("tgMetrics", "show-metrics"); tg("tgSelect", "show-select");
-  if (D.noMetrics) document.getElementById("tgMetrics").closest("label").hidden = true;
-  document.getElementById("btnExport").addEventListener("click", () => {
-    const out = {};
-    for (const g of D.groups) out[g.id] = { keep: [], drop: [] };
-    for (const g of D.groups) for (const it of g.items)
-      out[g.id][sel[g.id + "|" + it.id] === false ? "drop" : "keep"].push(it.id);
-    const txt = JSON.stringify(out, null, 1);
-    const box = document.getElementById("exportBox");
-    box.value = txt; box.hidden = false;
-    const btn = document.getElementById("btnExport");
-    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(
-      () => { btn.textContent = "Copied"; setTimeout(() => btn.textContent = "Copy selection", 1500); },
-      () => { box.focus(); box.select(); });
-  });
-  document.getElementById("btnClear").addEventListener("click", () => { sel = {}; saveSel(); location.reload(); });
 })();
 </script>
 </body>

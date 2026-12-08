@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bstts"
-version = "0.1.0"
+version = "0.2.0"
 description = "Training-free streaming for OmniVoice with bounded-staleness KV caching"
 readme = "README.md"
 license = "Apache-2.0"
@@ -18,6 +18,10 @@ dependencies = [
     "soundfile",
     "huggingface_hub",
 ]
+
+[project.urls]
+Homepage = "https://jakobponcelet.github.io/bounded-staleness-tts/"
+Repository = "https://github.com/JakobPoncelet/bounded-staleness-tts"
 
 [project.optional-dependencies]
 test = ["pytest"]

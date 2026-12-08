@@ -22,6 +22,8 @@ Python ≥ 3.10 and a CUDA GPU. The samples were generated with `omnivoice
 ([`k2-fsa/OmniVoice`](https://huggingface.co/k2-fsa/OmniVoice), pinned to the
 revision used for the samples) is downloaded on first use.
 
+Tests (CPU only): `pip install -e ".[test]" && pytest`.
+
 ## Short-form synthesis
 
 ```bash
@@ -36,8 +38,8 @@ bstts short --ref-audio prompt.wav --ref-text "Exact transcript of the prompt." 
 | `refresh` | Bounded-staleness KV caching: one full forward per chunk fills a KV bank, then the chunk's 16 steps run over its own rows only. |
 | `stack`   | `refresh` plus a persistent voice-prompt bank: the prompt's KV is captured once and reused, with RoPE re-basing of the live rows. |
 
-Defaults are the settings used for the samples: 16 steps, 4 words per chunk,
-guidance 2.0, t_shift 0.1, seed 1234. `--lang` sets the language tag (`en`,
+Defaults are the settings used for the samples: 16 steps, 4 words per chunk
+and seed 1234; guidance (2.0) and t_shift (0.1) are fixed. `--lang` sets the language tag (`en`,
 `de`, `zh`, ...). The target duration defaults to OmniVoice's own estimate;
 `--duration` (seconds) overrides it. The samples used the duration of the
 reference recording.
@@ -62,6 +64,42 @@ committed chunk are encoded into the KV cache once and reused, so the cost
 per window does not grow with the length of the text. Space-delimited
 languages only.
 
+## Streaming
+
+Add `--stream` to either command to decode audio while it is generated; the
+CLI then reports the time to first audio (add `--warmup` to measure it on a
+warm GPU; in a long-running service, call `bstts.warmup(engine)` once after
+loading). In Python, `stream` and
+`stream_long` yield audio pieces (24 kHz float32) as chunks commit:
+
+```python
+from bstts import capture_voice_bank, load_engine, stream
+from bstts.capture_texts import capture_text_for
+
+engine = load_engine(lang="en")
+codes = engine.encode_file("prompt.wav")
+ref_text = "Exact transcript of the prompt."
+# once per voice: the voice-prompt bank (capture sentence + 250-frame canvas)
+bank = capture_voice_bank(engine, codes, ref_text, capture_text_for("en"), 250)
+for piece in stream(engine, codes, ref_text, "The sentence to synthesise.",
+                    mode="stack", voice_bank=bank):
+    play(piece)                                        # your audio sink
+```
+
+The codec decoder looks about 10 frames to each side, so decoding each chunk
+on its own leaves an audible seam at every chunk boundary. The streaming
+functions therefore emit each chunk without its last 8 frames and release
+those once the next chunk exists, decoded with context on both sides
+(delayed-boundary emission: 320 ms steady-state lag, first audio not
+delayed). The streamed audio matches a single full decode (38-58 dB SNR), and
+the generated tokens are identical to `synthesize` / `synthesize_long`.
+
+On an RTX 3060 (12 GB), first audio arrived after about 0.6-0.8 s with
+`refresh` and `stack` and 1-1.5 s with `stock`; `refresh` and `stack`
+generated 6-10 s utterances 1.4-2.6x faster than real time (`stock` roughly at
+real time). Long-form R-stack started playing after 0.8 s and generated a
+71 s passage in 47 s.
+
 ## Python
 
 ```python
@@ -75,7 +113,7 @@ audio, info = synthesize(engine, codes, "Exact transcript of the prompt.",
 sf.write("out.wav", audio, engine.sampling_rate)
 ```
 
-`capture_voice_bank` exposes the stack's voice bank on its own.
+`capture_voice_bank` returns a reusable voice bank for `stack` (`voice_bank=`).
 
 ## Notes
 
@@ -85,8 +123,10 @@ sf.write("out.wav", audio, engine.sampling_rate)
   skipped or mispronounced words or a less faithful voice match, can occur in
   every mode, including `offline`.
 * The voice prompt transcript must cover the whole prompt audio.
-* Samples on the page use public test data: LibriTTS (CC BY 4.0) and FLEURS
-  (CC BY 4.0) voice prompts and reference recordings. All generated audio is
-  synthetic.
+* Voice prompts and reference recordings on the samples page come from
+  LibriTTS (derived from LibriVox audiobooks) and FLEURS, both CC BY 4.0; the
+  voices belong to their original speakers. The generated samples are
+  synthetic and provided only to illustrate the research: please do not
+  redistribute them or use them to imitate or identify the speakers.
 * OmniVoice is released under Apache-2.0 by its authors; this repository
   (Apache-2.0) only wraps it.
