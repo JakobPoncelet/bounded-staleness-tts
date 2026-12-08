@@ -3,6 +3,7 @@
 Code and audio samples for *Training-free streaming of masked-diffusion
 non-autoregressive TTS with bounded-staleness KV caching*.
 
+**Paper:** link will be added after publication  
 **Audio samples:** https://jakobponcelet.github.io/bounded-staleness-tts/
 
 The method streams [OmniVoice](https://github.com/k2-fsa/OmniVoice), a
