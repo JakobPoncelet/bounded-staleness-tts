@@ -11,6 +11,12 @@ training: the target is generated chunk by chunk on one canvas, and the
 key/value states of rows outside the active chunk are cached and refreshed only
 at chunk boundaries.
 
+This is output-side streaming: as in offline decoding, the complete text of the
+current synthesis unit is needed before generation starts (in practice, one
+sentence or even a single clause at a time is sufficient); the audio is then generated and played chunk by chunk, and
+the 4-word chunks set how much audio is committed at a time, not which words
+the model sees.
+
 ## Install
 
 ```bash
