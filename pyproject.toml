@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bstts"
+version = "0.1.0"
+description = "Training-free streaming for OmniVoice with bounded-staleness KV caching"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = [
+    "omnivoice==0.1.5",
+    "transformers==5.7.0",
+    "torch>=2.6",
+    "torchaudio>=2.6",
+    "numpy",
+    "soundfile",
+    "huggingface_hub",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+bstts = "bstts.cli:main"
+
+[tool.setuptools]
+packages = ["bstts"]
