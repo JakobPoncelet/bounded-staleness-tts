@@ -118,6 +118,8 @@ tr.drop td { opacity: .35; }
   if (!D.final) try { sel = JSON.parse(localStorage.getItem("demoSel") || "{}"); } catch (e) {}
   if (D.final) document.querySelector(".toolbar").hidden = true;   // published page: no selection tools
   if (D.subtitle) document.querySelector("p.sub").textContent = D.subtitle;
+  if (D.codeUrl) document.querySelector("p.sub").insertAdjacentHTML("afterend",
+    `<p class="sub">Code: <a href="${esc(D.codeUrl)}">${esc(D.codeUrl.replace(/^https:\/\//, ""))}</a></p>`);
   const saveSel = () => { try { localStorage.setItem("demoSel", JSON.stringify(sel)); } catch (e) {} countSel(); };
 
   const audio = document.getElementById("audio");
